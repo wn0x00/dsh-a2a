@@ -107,8 +107,7 @@ a local file dependency.
 
 ## Platform account authorization
 
-Open **设置 → A2A 配置**, set **平台地址**, optionally set **设备名称** and
-**设备描述**, then select **保存任务配置** and **连接平台**. The plugin reads the
+Open **设置 → A2A 配置**, set **平台地址**, optionally set **设备名称**, then select **保存任务配置** and **连接平台**. The plugin reads the
 platform's authorization metadata, creates a device authorization request with
 an S256 PKCE challenge, and opens the platform's **连接本地智能体** authorization
 page. Sign in with your platform account and approve the displayed Harness
@@ -180,11 +179,17 @@ a target with the trash icon in **子 Agent** changes only that calling Agent's
 configuration; it does not revoke the shared device grant. A revoked grant
 requires fresh approval. The device name defaults to
 `DeepSeek Harness (<computer name>)`. **设备名称** overrides that default (and the
-existing `A2A_DEVICE_NAME` fallback). The optional **设备描述** is limited to
-1,000 characters. Saving these fields on an already connected device updates its
-platform directory entry and per-device A2A Card; it does not change the global
-platform gateway Card or any hosted Agent's name/persona. Neither field grants
-tools or permissions.
+existing `A2A_DEVICE_NAME` fallback). The device owner can edit **设备描述** in either the platform device settings or
+the connected Harness **A2A 配置** panel. The directory and Agent Card use this
+device-level introduction (up to 1,000 characters). Select **保存描述** to publish
+an edit, including an intentional empty value. Registration reads the server
+revision; reconnecting a device never publishes an old introduction. The settings
+panel refreshes the shared description while open. Drafts persist locally for the
+same platform and device when browser storage is available. After concurrent edits,
+choose the platform version or explicitly submit the local draft against the new
+revision. The editor appears on platforms supporting description sync version 1.
+
+![Resolving simultaneous device description edits in Harness settings](assets/shared-device-description.png)
 
 `A2A_PROFILE` or the plugin `profile` property can
 explicitly select credential isolation for a custom host; native Harness uses

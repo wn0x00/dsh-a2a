@@ -510,7 +510,12 @@ export function apply(ctx: HarnessCordisContext, config: HarnessPluginConfig = {
         if (controlUpdate || updating) throw new ConnectionActionError('busy')
         await bridge.confirmStopped(taskId, deliveryId)
       },
+      saveDescription: async (edit) => {
+        if (disposed || !bridge || updating || controlUpdate) throw new ConnectionActionError('unavailable')
+        await bridge.saveDescription(edit)
+      },
       status: () => {
+        bridge?.refreshDescription()
         const configured = configuredGatewayUrl(config)
         const snapshot: ConnectionSnapshot = bridge?.status() ?? {
         phase: disposed ? 'stopped' : !configured ? 'configuration_required' : initialized ? 'error' : 'starting', notice: 'none',

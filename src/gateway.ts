@@ -10,6 +10,7 @@ import type {
   TaskEvent,
 } from './types.js'
 import { OAuthClient, OAuthLoginRequiredError } from './pkce.js'
+import type { SharedDescription } from './connection-state.js'
 import type { BridgeConfig, DeviceConfig } from './types.js'
 
 export class GatewayRequestError extends Error {
@@ -252,6 +253,21 @@ async function* readSse(
   }
 }
 
+function parseDescription(payload: Record<string, unknown>): SharedDescription | undefined {
+  const { description, descriptionRevision } = payload
+  if (typeof description !== 'string' || Array.from(description).length > 1000
+    || typeof descriptionRevision !== 'number' || !Number.isSafeInteger(descriptionRevision) || descriptionRevision < 0) {
+    return undefined
+  }
+  return { description, descriptionRevision }
+}
+
+async function confirmedDescription(response: Response): Promise<SharedDescription> {
+  const current = parseDescription(asObject(await readGatewayJson(response)))
+  if (!current) throw new Error('Unexpected device description response')
+  return current
+}
+
 export class GatewayClient {
   private recovered: import('./types.js').DeviceRecovery[] = []
   recoveryTasks(): import('./types.js').DeviceRecovery[] { return structuredClone(this.recovered) }
@@ -296,7 +312,7 @@ export class GatewayClient {
       body: JSON.stringify({
         deviceId: this.device.id,
         deviceName: this.device.name,
-        description: this.device.description ?? '',
+        ...(this.transport === 'pull' ? { descriptionSyncVersion: 1 } : { description: this.device.description ?? '' }),
         platform: this.device.platform ?? 'windows',
         capabilities: this.device.capabilities,
         allowedSkills,
@@ -305,8 +321,11 @@ export class GatewayClient {
     })
     const payload = asObject(await readGatewayJson(response))
     if (typeof payload.deviceId !== 'string') throw new Error('Device registration has no deviceId')
+    const sharedDescription = payload.descriptionSyncVersion === 1 && payload.deviceId === this.device.id
+      ? parseDescription(payload) : undefined
     const registration: DeviceRegistration = {
       deviceId: payload.deviceId,
+      ...(sharedDescription ? { sharedDescription } : {}),
       ...(typeof payload.executionLeaseVersion === 'number' ? { executionLeaseVersion: payload.executionLeaseVersion } : {}),
       ...(typeof payload.taskEventsVersion === 'number' ? { taskEventsVersion: payload.taskEventsVersion } : {}),
       ...(typeof payload.connectionToken === 'string' ? { connectionToken: payload.connectionToken } : {}),
@@ -314,6 +333,21 @@ export class GatewayClient {
     }
     this.registration = registration
     return registration
+  }
+
+  async readDescription(signal?: AbortSignal): Promise<SharedDescription> {
+    const response = await this.request(this.path('/api/a2a/devices/{deviceId}/description'), {
+      method: 'GET', ...(signal ? { signal } : {}),
+    })
+    return confirmedDescription(response)
+  }
+
+  async saveDescription(description: string, expectedRevision: number, signal?: AbortSignal): Promise<SharedDescription> {
+    const response = await this.request(this.path('/api/a2a/devices/{deviceId}/description'), {
+      method: 'PATCH', body: JSON.stringify({ description, expected_revision: expectedRevision }),
+      ...(signal ? { signal } : {}),
+    })
+    return confirmedDescription(response)
   }
 
   async *events(

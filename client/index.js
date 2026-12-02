@@ -18,7 +18,6 @@ window.__ModuleLoader__.load({
     const fields = [
       'gatewayUrl',
       'deviceName',
-      'deviceDescription',
       'workingDirectory',
       'agentPreset',
       'provider',
@@ -327,20 +326,6 @@ window.__ModuleLoader__.load({
             placeholder: '留空使用 DeepSeek Harness（计算机名）',
             onChange: (event) => update({ deviceName: event.target.value }),
           }),
-          h('label', { htmlFor: `${id}-description`, style: labelStyle }, '设备描述（可选）'),
-          h('textarea', {
-            id: `${id}-description`,
-            'aria-label': '设备描述',
-            value: value.deviceDescription,
-            maxLength: 1000,
-            rows: 2,
-            disabled: fieldDisabled,
-            style: { ...selectStyle, resize: 'vertical' },
-            placeholder:
-              '说明此设备适合处理的任务，平台子 Agent 列表和 A2A Card 会展示。',
-            onChange: (event) =>
-              update({ deviceDescription: event.target.value }),
-          }),
         ),
           h('div', { style: { display: 'grid', gap: 8, padding: '8px 0' } },
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 4 } },
@@ -529,6 +514,7 @@ window.__ModuleLoader__.load({
           reauthorize: () => ctx.remote.dshA2a.reauthorize(),
           cancelAuthorization: () => ctx.remote.dshA2a.cancelAuthorization(),
           revokeAuthorization: () => ctx.remote.dshA2a.revokeAuthorization(),
+          saveDescription: (edit) => ctx.remote.dshA2a.saveDescription(edit),
           confirmStopped: (taskId, deliveryId) => ctx.remote.dshA2a.confirmStopped(taskId, deliveryId),
           subscribe: (refresh) => ctx.on('connection/reset', refresh),
         },

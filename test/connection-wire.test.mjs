@@ -73,6 +73,7 @@ async function fixture(t, options = {}) {
       status: () => ({ ...snapshot, ...options.extraStatus }),
       updater: options.updater,
       confirmStopped: options.confirmStopped,
+      saveDescription: options.saveDescription,
       act: async (action) => {
         if (options.actionError) throw new Error('Bearer private-token')
         actions.push(action)
@@ -351,4 +352,18 @@ test('machine release RPC carries the exact task/delivery pair and remains owner
   assert.equal((await f.connection().confirmStopped('task', 'delivery')).ok, true)
   assert.deepEqual(confirmed, [['task', 'delivery']])
   assert.deepEqual(f.calls.at(-1).payload, { args: { taskId: 'task', deliveryId: 'delivery' } })
+})
+
+test('only the Host owner can submit a revisioned, scoped device description over the real RPC', async (t) => {
+  const changes = []
+  const f = await fixture(t, { allowNonOwner: true, saveDescription: async (edit) => changes.push(edit),
+    extraStatus: { sharedDescription: { description: 'shared', descriptionRevision: 2 } } })
+  const edit = { gatewayUrl: snapshot.gatewayUrl, deviceId: snapshot.deviceId, description: 'shared', expectedRevision: 1 }
+  f.principal({ kind: 'agent', id: 'untrusted' })
+  assert.equal((await f.connection().saveDescription(edit)).ok, false)
+  assert.equal(changes.length, 0)
+  f.principal({ kind: 'owner' })
+  const result = await f.connection().saveDescription(edit)
+  assert.deepEqual(result.value.sharedDescription, { description: 'shared', descriptionRevision: 2 })
+  assert.deepEqual(changes, [edit])
 })

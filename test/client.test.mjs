@@ -142,7 +142,8 @@ async function renderConfiguration(t, options = {}) {
             'reauthorize',
             'cancelAuthorization',
             'revokeAuthorization',
-          'confirmStopped',
+            'confirmStopped',
+            'saveDescription',
             'updateStatus',
             'checkUpdate',
             'installUpdate',
@@ -645,15 +646,12 @@ test('identity edits save bounded fields and connecting uses the live owner cont
     page.view.root
       .findByProps({ 'aria-label': '设备名称' })
       .props.onChange({ target: { value: 'Office Harness' } })
-    page.view.root
-      .findByProps({ 'aria-label': '设备描述' })
-      .props.onChange({ target: { value: 'Local automation' } })
+
   })
   assert.equal(page.button('申请授权').props.disabled, true)
   await page.save()
   assert.deepEqual(page.writes[0].ops, [
     { op: 'set', path: ['deviceName'], value: 'Office Harness' },
-    { op: 'set', path: ['deviceDescription'], value: 'Local automation' },
   ])
   await act(async () => {
     await page.button('申请授权').props.onClick()
