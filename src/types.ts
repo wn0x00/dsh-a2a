@@ -348,6 +348,7 @@ export type AgentCard = {
 }
 
 export type DeviceRegistration = {
+  sharedDescription?: import('./connection-state.js').SharedDescription
   executionLeaseVersion?: number
   taskEventsVersion?: number
   deviceId: string

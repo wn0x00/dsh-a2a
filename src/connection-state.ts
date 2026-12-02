@@ -21,6 +21,18 @@ export type ConnectionNotice =
   | 'authorization_revoked'
   | 'revocation_failed'
 
+export type SharedDescription = {
+  description: string
+  descriptionRevision: number
+}
+
+export type DescriptionEdit = {
+  gatewayUrl: string
+  deviceId: string
+  description: string
+  expectedRevision: number
+}
+
 /** The complete public projection. Never add tokens, PKCE state or credentials. */
 export type ConnectionSnapshot = {
   phase: ConnectionPhase
@@ -28,6 +40,7 @@ export type ConnectionSnapshot = {
   gatewayUrl: string
   deviceId: string
   deviceName: string
+  sharedDescription?: SharedDescription
   activeTasks: number
   recoveryTasks?: Array<{ taskId: string; deliveryId: string; localSessionId?: string; canRelease: boolean }>
   pendingExpiresAt: number | null

@@ -1,3 +1,4 @@
+import { createDescriptionEditor } from './description-editor.js'
 import { createConfirmDialog } from './ui-help.js'
 
 const phases = {
@@ -86,6 +87,7 @@ function readStatus(connection, controller) {
 export function createConnectionPanel(React, Button, { Tooltip, Modal } = {}) {
   const h = React.createElement
   const ConfirmDialog = createConfirmDialog(React, Modal)
+  const DescriptionEditor = createDescriptionEditor(React, Button)
   const muted = { margin: 0, opacity: 0.72, fontSize: 12, lineHeight: 1.6 }
   const icon = (children) => h('svg', {
     width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': true,
@@ -294,6 +296,12 @@ export function createConnectionPanel(React, Button, { Tooltip, Modal } = {}) {
             disabled: blocked || !canRevoke, onClick: () => setConfirm('revoke'),
             style: { minWidth: 28, padding: 4, flexShrink: 0 } }, revokeIcon) : null,
       ),
+      snapshot?.deviceId && (snapshot.authorized || snapshot.phase === 'reconnecting')
+        ? h(DescriptionEditor, {
+          key: JSON.stringify([snapshot.gatewayUrl, snapshot.deviceId]),
+          snapshot, connection, writable: !readOnly && !changed,
+          online: snapshot.phase === 'connected' && !failed && !blocked, refresh,
+        }) : null,
       showProgress || failed || (!failed && snapshot?.phase === 'error' && snapshot.notice !== 'revocation_failed')
         ? h('p', { role: failed ? 'alert' : 'status', style: muted },
           statusLabel, '。', description) : null,

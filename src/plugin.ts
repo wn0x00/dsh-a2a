@@ -1,7 +1,7 @@
 import { GatewayClient, GatewayRequestError, GatewayTransportError } from './gateway.js'
 import { OAuthClient, OAuthLoginRequiredError, OAuthTransportError } from './pkce.js'
 import { TaskRunner } from './task-runner.js'
-import { ConnectionActionError, type ConnectionNotice, type ConnectionPhase, type ConnectionSnapshot } from './connection-state.js'
+import { ConnectionActionError, type ConnectionNotice, type ConnectionPhase, type ConnectionSnapshot, type DescriptionEdit, type SharedDescription } from './connection-state.js'
 import type { BridgeConfig, GatewayEvent, HarnessContext, HarnessSkill } from './types.js'
 import { A2A_MESSAGE_CAPABILITY } from './types.js'
 
@@ -26,6 +26,9 @@ export class A2ABridge {
   private authorizationTimer: ReturnType<typeof setTimeout> | undefined
   private disposed = false
   private authorized = false
+  private description: SharedDescription | undefined
+  private nextDescriptionRead = 0
+  private readingDescription = false
 
   status(): ConnectionSnapshot {
     const activeTasks = this.runner.localTaskCount()
@@ -34,6 +37,7 @@ export class A2ABridge {
       phase: this.phase, notice: this.notice,
       gatewayUrl: new URL(this.config.gatewayUrl).origin,
       deviceId: this.config.device.id, deviceName: this.config.device.name,
+      ...(this.authorized && this.description ? { sharedDescription: this.description } : {}),
       activeTasks, recoveryTasks: this.runner.recoveryTasks(), pendingExpiresAt: this.oauth.pendingExpiresAt(),
       lastConnectedAt: this.lastConnectedAt, lastContactAt: this.lastContactAt,
       canConnect: !busy && !this.disposed && !this.loopPromise,
@@ -220,6 +224,9 @@ export class A2ABridge {
     catch (error) { this.authorized = await this.oauth.hasCredentials(); throw error }
     try {
       const registration = await this.gateway.register(this.allowedSkills, this.config.taskStorageDirectory ? 1 : 0, signal)
+      signal?.throwIfAborted()
+      if (registration.sharedDescription) this.acceptDescription(registration.sharedDescription)
+      else this.description = undefined
       if (this.config.taskStorageDirectory && (registration.taskEventsVersion !== 1 || registration.executionLeaseVersion !== 1)) {
         throw new Error('The platform must support task events and machine execution protocol version 1')
       }
@@ -267,6 +274,42 @@ export class A2ABridge {
       this.phase = error instanceof OAuthLoginRequiredError ? 'authorization_required' : 'error'
       this.notice = 'registration_failed'
       throw error
+    }
+  }
+
+  private acceptDescription(current: SharedDescription): void {
+    if (this.disposed) return
+    // A slower read must not roll back a concurrent save or another settings view.
+    if (!this.description || current.descriptionRevision >= this.description.descriptionRevision) {
+      this.description = current
+    }
+    this.nextDescriptionRead = Date.now() + 30_000
+  }
+
+  /** Only an open, local-owner settings panel polls metadata. Task delivery is independent. */
+  refreshDescription(): void {
+    if (this.disposed || this.phase !== 'connected' || !this.authorized || !this.description
+      || this.readingDescription || Date.now() < this.nextDescriptionRead) return
+    this.nextDescriptionRead = Date.now() + 30_000
+    this.readingDescription = true
+    void this.gateway.readDescription(this.stopController?.signal)
+      .then((current) => this.acceptDescription(current))
+      .catch(() => { /* Retain the last confirmed revision until the next settings read. */ })
+      .finally(() => { this.readingDescription = false })
+  }
+
+  async saveDescription(edit: DescriptionEdit): Promise<void> {
+    if (this.disposed || this.phase !== 'connected' || !this.authorized || !this.description
+      || edit.gatewayUrl !== new URL(this.config.gatewayUrl).origin || edit.deviceId !== this.config.device.id) {
+      throw new ConnectionActionError('unavailable')
+    }
+    const signal = this.stopController?.signal
+    try {
+      this.acceptDescription(await this.gateway.saveDescription(edit.description, edit.expectedRevision, signal))
+    } catch (error) {
+      if (!(error instanceof GatewayRequestError) || error.status !== 409) throw error
+      // A conflict returns the latest confirmed value to the editor; it owns the draft.
+      this.acceptDescription(await this.gateway.readDescription(signal))
     }
   }
 

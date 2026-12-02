@@ -40,14 +40,68 @@ test('bridge registration advertises actual skill handlers separately from permi
     for (const registration of registrations) {
       assert.deepEqual(registration.capabilities, ['workspace.read', 'workspace.write'])
       assert.deepEqual(registration.allowedSkills.sort(), ['demo.echo', 'report.export'])
-      assert.equal(registration.description, 'Desktop work')
+      assert.equal(registration.descriptionSyncVersion, 1)
+      assert.equal(Object.hasOwn(registration, 'description'), false)
     }
     await bridge.updateIdentity({ name: 'Office device', description: 'Local project tasks' })
     assert.equal(registrations.at(-1).deviceName, 'Office device')
-    assert.equal(registrations.at(-1).description, 'Local project tasks')
+    assert.equal(Object.hasOwn(registrations.at(-1), 'description'), false)
   } finally {
     await bridge.stop()
   }
+})
+
+test('device description revision guards clear, conflict, reconnect and scope', async () => {
+  const store = new MemoryTokenStore()
+  await store.set({ accessToken: 'test-token', expiresAt: Date.now() + 3600000 })
+  const scope = { gatewayUrl: 'https://gateway.example', deviceId: 'windows' }
+  let remote = { description: 'Existing platform value', descriptionRevision: 2 }
+  const writes = []
+  let reads = 0
+  const bridge = createBridge({ agents: { run: async () => ({ text: 'done' }) } }, {
+    gatewayUrl: scope.gatewayUrl, transport: 'pull', pollIntervalMs: 250,
+    oauth: { clientId: 'test', authorizationEndpoint: 'https://auth.example/login',
+      tokenEndpoint: 'https://auth.example/token', redirectUri: 'http://127.0.0.1/callback',
+      scopes: ['device.connect'], tokenStore: store, openAuthorizationUrl: () => {} },
+    device: { id: scope.deviceId, name: 'Local', description: '', capabilities: [] },
+    fetch: async (url, init) => {
+      if (url.pathname.endsWith('/devices/register')) {
+        assert.equal(Object.hasOwn(JSON.parse(init.body), 'description'), false)
+        return Response.json({ deviceId: scope.deviceId, descriptionSyncVersion: 1, ...remote })
+      }
+      if (url.pathname === '/api/a2a/devices/windows/description') {
+        assert.equal(init.headers.get('authorization'), 'Bearer test-token')
+        if (init.method === 'GET') { reads++; return Response.json(remote) }
+        assert.equal(init.method, 'PATCH')
+        const body = JSON.parse(init.body)
+        writes.push(body)
+        if (body.expected_revision !== remote.descriptionRevision) return Response.json({}, { status: 409 })
+        remote = { description: body.description, descriptionRevision: remote.descriptionRevision + 1 }
+        return Response.json(remote)
+      }
+      return new Response(null, { status: 204 })
+    },
+  })
+  try {
+    await bridge.start()
+    assert.deepEqual(bridge.status().sharedDescription, remote)
+    await assert.rejects(bridge.saveDescription({ ...scope, gatewayUrl: 'https://other.example', expectedRevision: 2, description: 'wrong' }))
+    await assert.rejects(bridge.saveDescription({ ...scope, deviceId: 'other', expectedRevision: 2, description: 'wrong' }))
+    assert.equal(writes.length, 0)
+    remote = { description: 'Owner edited in platform', descriptionRevision: 3 }
+    await bridge.saveDescription({ ...scope, expectedRevision: 2, description: 'My draft' })
+    assert.deepEqual(bridge.status().sharedDescription, remote)
+    assert.equal(remote.description, 'Owner edited in platform')
+    assert.equal(reads, 1)
+    await bridge.saveDescription({ ...scope, expectedRevision: 3, description: '' })
+    assert.deepEqual(bridge.status().sharedDescription, { description: '', descriptionRevision: 4 })
+    assert.deepEqual(writes, [{ expected_revision: 2, description: 'My draft' }, { expected_revision: 3, description: '' }])
+    remote = { description: 'Set while offline', descriptionRevision: 5 }
+    await bridge.stop()
+    await bridge.start()
+    assert.deepEqual(bridge.status().sharedDescription, remote)
+    assert.equal(writes.length, 2)
+  } finally { await bridge.stop() }
 })
 
 test('OAuth client uses PKCE and stores the token set', async () => {

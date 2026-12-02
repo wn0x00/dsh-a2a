@@ -5,6 +5,8 @@ import type { z as Zod } from 'zod'
 export function connectionContribution(
   z: typeof Zod,
 ): TypertRemoteContribution {
+  const description = z.string().max(2000).refine((value) => Array.from(value).length <= 1000)
+  const revision = z.number().int().nonnegative()
   const snapshot = z.strictObject({
     phase: z.enum([
       'starting',
@@ -32,6 +34,7 @@ export function connectionContribution(
     gatewayUrl: z.string(),
     deviceId: z.string(),
     deviceName: z.string(),
+    sharedDescription: z.strictObject({ description, descriptionRevision: revision }).optional(),
     activeTasks: z.number().int().nonnegative(),
     recoveryTasks: z.array(z.strictObject({ taskId: z.string().min(1).max(256),
       deliveryId: z.string().min(1).max(512), localSessionId: z.string().max(256).optional(), canRelease: z.boolean() })).optional(),
@@ -71,6 +74,14 @@ export function connectionContribution(
   })
   const packageName = '@guanzhu.me/dsh-a2a'
   const version = z.string().max(80).regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u)
+  const edit = z.strictObject({
+    gatewayUrl: z.string().min(1).max(2048), deviceId: z.string().min(1).max(200),
+    description, expectedRevision: revision,
+  })
+  const editCodec = {
+    mode: 'strict' as const, typeSymbol: `${packageName}#DescriptionEdit`,
+    create: () => edit, jsonSchema: z.toJSONSchema(edit),
+  }
   const versionCodec = {
     mode: 'strict' as const,
     typeSymbol: `${packageName}#ExpectedPluginVersion`,
@@ -86,6 +97,7 @@ export function connectionContribution(
       'cancelAuthorization',
       'revokeAuthorization',
       'confirmStopped',
+      'saveDescription',
       'updateStatus',
       'checkUpdate',
       'installUpdate',
@@ -98,7 +110,9 @@ export function connectionContribution(
         namespace: 'dshA2a',
         method,
         invocation: { kind: 'direct' },
-        parameters: method === 'installUpdate' ? [{
+        parameters: method === 'saveDescription' ? [{
+          name: 'edit', wire: 'edit', source: 'json' as const, codec: editCodec, strictCodec: editCodec,
+        }] : method === 'installUpdate' ? [{
           name: 'expectedVersion', wire: 'expectedVersion', source: 'json' as const,
           codec: versionCodec, strictCodec: versionCodec,
         }] : method === 'confirmStopped' ? ['taskId', 'deliveryId'].map((name) => {

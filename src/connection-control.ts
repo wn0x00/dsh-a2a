@@ -10,6 +10,7 @@ import { connectionContribution } from './connection-contract.js'
 import {
   ConnectionActionError,
   type ConnectionSnapshot,
+  type DescriptionEdit,
 } from './connection-state.js'
 import type { PluginUpdater, PluginUpdateSnapshot } from './plugin-update.js'
 
@@ -21,6 +22,7 @@ export type ConnectionControlAction =
 export type ConnectionControl = {
   status(): ConnectionSnapshot
   act(action: ConnectionControlAction): Promise<void>
+  saveDescription?(edit: DescriptionEdit): Promise<void>
   updater?(): PluginUpdater | undefined
   confirmStopped?(taskId: string, deliveryId: string): Promise<void>
 }
@@ -79,6 +81,18 @@ export class ConnectionController extends TypertRemoteService {
       await this.control.confirmStopped(taskId, deliveryId)
     } catch {
       throw new RemoteError('gateway/bad-request', 'Machine release was not confirmed. Check that old tools have stopped and retry after reconnecting.', {})
+    }
+    return this.control.status()
+  }
+
+  @Remote
+  async saveDescription(edit: DescriptionEdit): Promise<ConnectionSnapshot> {
+    this.requireOwner()
+    try {
+      if (!this.control.saveDescription) throw new Error('Unavailable')
+      await this.control.saveDescription(edit)
+    } catch {
+      throw new RemoteError('gateway/bad-request', 'Device description could not be saved. Check the connection and try again.', {})
     }
     return this.control.status()
   }
