@@ -197,9 +197,9 @@ export class OAuthClient {
     try { return await this.refreshPromise } finally { this.refreshPromise = undefined }
   }
 
-  private async readOrRefreshToken(): Promise<string> {
+  private async readOrRefreshToken(forceRefresh = false): Promise<string> {
     const current = await this.store.get()
-    if (current && current.expiresAt > Date.now() + 60_000) {
+    if (!forceRefresh && current && current.expiresAt > Date.now() + 60_000) {
       if (!current.sessionScope) {
         current.sessionScope = randomUrlValue()
         await this.store.set(current)
@@ -274,8 +274,12 @@ export class OAuthClient {
     if (this.refreshPromise) await this.refreshPromise
     const current = await this.store.get()
     if (current && current.accessToken !== rejectedToken) return true
-    await this.store.clear()
-    return false
+    if (!current?.refreshToken) return false
+    if (!this.refreshPromise) this.refreshPromise = this.readOrRefreshToken(true)
+    const refreshing = this.refreshPromise
+    try { await refreshing; return true } finally {
+      if (this.refreshPromise === refreshing) this.refreshPromise = undefined
+    }
   }
 
   private async exchange(body: URLSearchParams, clearRejectedCredentials = true): Promise<TokenSet> {

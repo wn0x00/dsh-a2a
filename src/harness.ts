@@ -12,7 +12,7 @@ import { PLUGIN_VERSION } from './release-config.js'
 import { createAutomaticUpdates } from './automatic-updates.js'
 import { startOAuthCallbackServer, type OAuthCallbackServer } from './oauth-callback.js'
 import { createBridge, type A2ABridge } from './plugin.js'
-import { configuredGatewayUrl, createPlatformBridgeConfig, deviceIdentity, updateStorageDirectory } from './platform.js'
+import { configuredGatewayUrl, createPlatformBridgeConfig, deviceIdentity, PlatformMetadataTransportError, updateStorageDirectory } from './platform.js'
 import { HarnessSessionIndex } from './session-index.js'
 import { installWorkspaceSettings, resolveWorkingDirectory } from './workspace-settings.js'
 import type {
@@ -360,6 +360,10 @@ export function apply(ctx: HarnessCordisContext, config: HarnessPluginConfig = {
     let settingsUpdate = Promise.resolve()
     let controlUpdate: Promise<void> | undefined
     let initialized = false
+    let initializationController: AbortController | undefined
+    let initialization: Promise<void> | undefined
+    let initializationRetry: ReturnType<typeof setTimeout> | undefined
+    let retryingInitialization = false
     let updating = false
     let updater: PluginUpdater | undefined
     let automatic: ReturnType<typeof createAutomaticUpdates> | undefined
@@ -378,6 +382,7 @@ export function apply(ctx: HarnessCordisContext, config: HarnessPluginConfig = {
       const connect = nextRequest !== connectionRequest
       const changed = nextIdentity.name !== identity.name || nextIdentity.description !== identity.description
       const gatewayChanged = nextGateway !== gatewayUrl
+      if (gatewayChanged) initializationController?.abort()
       connectionRequest = nextRequest
       identity = nextIdentity
       gatewayUrl = nextGateway
@@ -408,6 +413,9 @@ export function apply(ctx: HarnessCordisContext, config: HarnessPluginConfig = {
     }
     /** Stop the bridge and release its platform/profile lock and sessions. */
     const teardownBridge = async () => {
+      clearTimeout(initializationRetry)
+      retryingInitialization = false
+      initializationController?.abort()
       const stopping = bridge
       const context = harness
       bridge = undefined
@@ -460,14 +468,33 @@ export function apply(ctx: HarnessCordisContext, config: HarnessPluginConfig = {
         ? config.automaticUpdates : config.automaticUpdates?.get()) === true,
     })
     updater = automatic.updater
-    const initialize = async () => {
+    const initializeOnce = async () => {
+      clearTimeout(initializationRetry)
+      retryingInitialization = false
       // No platform origin is built in: without a configured address the
       // plugin idles in configuration_required until Settings supplies one.
       if (!configuredGatewayUrl(config)) {
         console.info(`[${name}] platform address is not configured; set it in the plugin settings before connecting`)
         return
       }
-      const prepared = await createPlatformBridgeConfig(config, openAuthorizationUrl, ctx.baseUrl)
+      initializationController = new AbortController()
+      let prepared: Awaited<ReturnType<typeof createPlatformBridgeConfig>>
+      try {
+        prepared = await createPlatformBridgeConfig(config, openAuthorizationUrl, ctx.baseUrl, globalThis.fetch, initializationController.signal)
+      } catch (error) {
+        if (!disposed && error instanceof PlatformMetadataTransportError) {
+          retryingInitialization = true
+          initializationRetry = setTimeout(() => {
+            settingsUpdate = settingsUpdate.then(async () => {
+              if (!disposed && !updating && !bridge) await initialize()
+            }).catch(() => {
+              if (!disposed) console.warn(`[${name}] platform discovery failed; check connection status in Settings`)
+            })
+          }, Math.max(1000, config.pollIntervalMs ?? 3000))
+          initializationRetry.unref()
+        }
+        throw error
+      }
       release = prepared.release
       if (disposed) return
       prepared.config.oauth.prepareAuthorization = async () => {
@@ -492,6 +519,10 @@ export function apply(ctx: HarnessCordisContext, config: HarnessPluginConfig = {
       bridge = createBridge(harness, prepared.config)
       console.info(`[${name}] loaded; connecting to platform ${prepared.config.gatewayUrl}`)
       await bridge.start()
+    }
+    const initialize = (): Promise<void> => {
+      if (!initialization) initialization = initializeOnce().finally(() => { initialization = undefined })
+      return initialization
     }
     const start = initialize().catch(async (error: unknown) => {
       closeCallback()
@@ -518,7 +549,7 @@ export function apply(ctx: HarnessCordisContext, config: HarnessPluginConfig = {
         bridge?.refreshDescription()
         const configured = configuredGatewayUrl(config)
         const snapshot: ConnectionSnapshot = bridge?.status() ?? {
-        phase: disposed ? 'stopped' : !configured ? 'configuration_required' : initialized ? 'error' : 'starting', notice: 'none',
+        phase: disposed ? 'stopped' : !configured ? 'configuration_required' : retryingInitialization ? 'reconnecting' : initialized ? 'error' : 'starting', notice: 'none',
         gatewayUrl: configured, deviceId: '', deviceName: identity.name, activeTasks: 0,
         pendingExpiresAt: null, lastConnectedAt: null, lastContactAt: null,
         canConnect: initialized && !disposed && !controlUpdate && Boolean(configured), canReauthorize: false, canCancelAuthorization: false,
@@ -546,6 +577,8 @@ export function apply(ctx: HarnessCordisContext, config: HarnessPluginConfig = {
 
     return async () => {
       disposed = true
+      clearTimeout(initializationRetry)
+      initializationController?.abort()
       automatic?.stop()
       // Fence the bridge before draining HTTP callbacks. A slow code exchange
       // may finish during shutdown, but must not register or claim new work.

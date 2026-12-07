@@ -17,6 +17,31 @@ export class PlatformNotConfiguredError extends Error {
   }
 }
 
+/** Discovery can fail before the bridge's normal reconnect loop exists. */
+export class PlatformMetadataTransportError extends Error {}
+
+async function discoverMetadata(url: string, fetchImpl: typeof fetch, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  try {
+    const response = await fetchImpl(url, {
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000),
+    })
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined)
+      if (response.status >= 500 || [408, 429].includes(response.status)) {
+        throw new PlatformMetadataTransportError(`Authorization metadata unavailable (${response.status})`)
+      }
+      throw new Error(`Authorization metadata unavailable (${response.status})`)
+    }
+    return await response.json() as Record<string, unknown>
+  } catch (error) {
+    signal?.throwIfAborted()
+    if (error instanceof TypeError || (error instanceof DOMException && ['AbortError', 'TimeoutError'].includes(error.name))) {
+      throw new PlatformMetadataTransportError('Authorization metadata request did not complete')
+    }
+    throw error
+  }
+}
+
 function env(name: string, fallback: string): string {
   return process.env[name]?.trim() || fallback
 }
@@ -91,6 +116,7 @@ export async function createPlatformBridgeConfig(
   openAuthorizationUrl: (url: string) => Promise<void> | void,
   profileBaseUrl?: string,
   fetchImpl: typeof fetch = globalThis.fetch,
+  signal?: AbortSignal,
 ): Promise<{ config: BridgeConfig; directory: string; release: () => Promise<void> }> {
   const configured = configuredGatewayUrl(config)
   if (!configured) throw new PlatformNotConfiguredError()
@@ -116,9 +142,9 @@ export async function createPlatformBridgeConfig(
     const metadataUrl = external
       ? `${safeEndpoint(issuer, 'issuer URL').replace(/\/$/u, '')}/.well-known/openid-configuration`
       : new URL('/api/a2a/oauth/metadata', gatewayUrl).toString()
-    const response = await fetchImpl(metadataUrl)
-    if (!response.ok) throw new Error(`Authorization metadata unavailable (${response.status})`)
-    const metadata = await response.json() as Record<string, unknown>
+    signal?.throwIfAborted()
+    const metadata = await discoverMetadata(metadataUrl, fetchImpl, signal)
+    signal?.throwIfAborted()
     const tokenEndpoint = safeEndpoint(metadata.token_endpoint, 'token_endpoint')
     const requestEndpoint = external ? undefined : safeEndpoint(metadata.authorization_request_endpoint ?? new URL('/api/a2a/oauth/requests', gatewayUrl).toString(), 'authorization_request_endpoint')
     const revocationEndpoint = metadata.revocation_endpoint ? safeEndpoint(metadata.revocation_endpoint, 'revocation_endpoint') : undefined
