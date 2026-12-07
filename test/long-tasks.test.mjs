@@ -138,6 +138,8 @@ test('cold restart reports interrupted work with its saved session instead of re
   assert.equal(reports.at(-1).diagnostics.error_code, 'client_restarted')
   assert.equal(reports.at(-1).diagnostics.local_session_id, 'session-before-crash')
   assert.equal(reports.at(-1).diagnostics.changes, 'unknown')
+  // The reporter observes the event before the durable ACK finishes writing.
+  await runner.stop()
 })
 
 test('an unknown remote working task is inspected without declaring failure or executing', async (t) => {

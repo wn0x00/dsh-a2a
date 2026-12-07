@@ -421,6 +421,12 @@ permissions are unchanged. An unproven owner cannot recover another user's slot.
 
 ## Connection recovery
 
+Harness automatically restores a saved authorization when it starts. If startup
+cannot reach the platform's authorization metadata, network interruptions and
+HTTP 408/429/5xx retry in the background with a 15-second request limit. Unloading
+the plugin cancels discovery and releases its profile lock. Invalid metadata or
+configuration still requires attention in Settings.
+
 Startup, explicit connection and post-authorization registration share the same
 retry flow. Network failures and HTTP 408/429/5xx retain the saved grant and retry
 in the background. Token refresh requests and gateway task requests have separate
@@ -435,6 +441,27 @@ by at least one second (three seconds with default settings). A same-protocol
 registration preserves current local execution and does not run restart recovery
 against live work. Invalid protocol negotiation stops task admission instead of
 falling back to an older protocol.
+
+Device connections and OAuth grants have separate lifetimes. When registration
+returns `expiresAt`, the client schedules renewal before that deadline (up to
+60 seconds or 20% of the remaining lifetime early, with at least one second
+between attempts). Poll sleeps and idle SSE streams yield to renewal. A gateway
+401 carrying `x-device-connection` first triggers registration without the old
+connection token; it does not discard the OAuth grant. If registration itself
+rejects the OAuth access token, concurrent requests share one forced refresh
+and retry at most once. Temporary refresh failures retain credentials; confirmed
+refresh rejection requires local reauthorization. Renewal preserves running
+tasks, their session scope and unacknowledged reports, without replaying work.
+
+To verify recovery locally, run `npm test` (including `reconnect.test.mjs` and
+`startup-recovery.test.mjs`). The regression fixtures use short registration
+lifetimes, reject a device token, interrupt metadata discovery, and keep an SSE
+stream idle. For a manual smoke test, authorize once, restart Harness, then
+briefly disconnect and restore the network. Settings should return from
+reconnecting to connected without browser consent. Use a test platform that
+returns a short `expiresAt` to exercise renewal without waiting for production
+expiry; verify a task still executes after renewal. Revoking the grant should
+instead require explicit authorization.
 
 A connected device can still have a historical task awaiting confirmation. This
 holds its machine queue but does not mean the connection is offline. Confirming

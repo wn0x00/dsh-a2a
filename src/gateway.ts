@@ -21,6 +21,10 @@ export class GatewayTransportError extends Error {
   constructor() { super('Gateway request did not complete') }
 }
 
+export class GatewayConnectionRequiredError extends Error {
+  constructor() { super('Device connection needs registration') }
+}
+
 /** Reading a response can fail after fetch has already received its headers. */
 async function readGatewayJson(response: Response, allowMalformed = false): Promise<unknown> {
   try { return await response.json() } catch (error) {
@@ -459,7 +463,7 @@ export class GatewayClient {
     headers.set('A2A-Version', '1.0')
     headers.set('accept', headers.get('accept') ?? 'application/json')
     if (init.body && !headers.has('content-type')) headers.set('content-type', 'application/json')
-    const connectionToken = this.registration?.connectionToken
+    const connectionToken = path === this.path(this.paths.register) ? undefined : this.registration?.connectionToken
     if (connectionToken) headers.set('x-device-connection', connectionToken)
     let response: Response
     try { response = await this.fetchImpl(new URL(path, this.gatewayUrl), {
@@ -474,8 +478,10 @@ export class GatewayClient {
       throw new GatewayTransportError()
     }
     if (response.status === 401) {
-      const rotated = await this.oauth.handleUnauthorized(token)
-      if (rotated && !retried) return this.request(path, init, true)
+      await response.body?.cancel().catch(() => undefined)
+      if (connectionToken) throw new GatewayConnectionRequiredError()
+      const rotated = !retried && await this.oauth.handleUnauthorized(token)
+      if (rotated) return this.request(path, init, true)
       throw new OAuthLoginRequiredError()
     }
     if (!response.ok) {

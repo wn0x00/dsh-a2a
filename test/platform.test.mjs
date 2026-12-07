@@ -171,6 +171,33 @@ test('concurrent access requests rotate refresh token exactly once', async () =>
   assert.equal((await store.get()).refreshToken, 'rotated')
 })
 
+test('concurrent 401 responses share one forced refresh and retain the session scope', async () => {
+  const store = new MemoryTokenStore()
+  await store.set({ accessToken: 'rejected', refreshToken: 'original', expiresAt: Date.now() + 900000, sessionScope: 'session' })
+  let exchanges = 0
+  const oauth = new OAuthClient(oauthConfig(store), async () => {
+    exchanges++
+    await new Promise(resolve => setTimeout(resolve, 20))
+    return Response.json({ access_token: 'new-access', refresh_token: 'rotated', expires_in: 900 })
+  })
+  assert.deepEqual(await Promise.all(Array.from({ length: 10 }, () => oauth.handleUnauthorized('rejected'))), Array(10).fill(true))
+  assert.equal(exchanges, 1)
+  assert.equal((await store.get()).sessionScope, 'session')
+  assert.equal((await store.get()).refreshToken, 'rotated')
+})
+
+test('a temporary forced-refresh outage keeps credentials for the next retry', async () => {
+  const store = new MemoryTokenStore()
+  await store.set({ accessToken: 'rejected', refreshToken: 'original', expiresAt: Date.now() + 900000 })
+  let exchanges = 0
+  const oauth = new OAuthClient(oauthConfig(store), async () => ++exchanges === 1
+    ? new Response(null, { status: 503 }) : Response.json({ access_token: 'new-access', expires_in: 900 }))
+  await assert.rejects(oauth.handleUnauthorized('rejected'), /token exchange failed/)
+  assert.equal((await store.get()).refreshToken, 'original')
+  assert.equal(await oauth.handleUnauthorized('rejected'), true)
+  assert.equal((await store.get()).refreshToken, 'original')
+})
+
 test('expired or revoked refresh clears credentials and requires reauthorization', async () => {
   const store = new MemoryTokenStore()
   await store.set({ accessToken: 'expired', refreshToken: 'revoked', expiresAt: 1 })
@@ -207,6 +234,7 @@ test('revocation and restart stay disconnected until the user explicitly connect
     fetch: async (url) => {
       if (String(url).endsWith('/register')) return Response.json({ deviceId: 'dsh-test' })
       if (String(url).endsWith('/requests')) return Response.json({ authorization_url: `${metadata.authorization_endpoint}?request_id=new`, expires_in: 600 })
+      if (String(url) === metadata.token_endpoint) return Response.json({ error: 'invalid_grant' }, { status: 400 })
       polls++
       return Response.json({ detail: 'Unauthorized' }, { status: 401 })
     },
@@ -233,10 +261,10 @@ test('callback rejects non-loopback listeners', async () => {
 test('a late 401 for an old access token preserves credentials rotated by another request', async () => {
   const store = new MemoryTokenStore()
   await store.set({ accessToken: 'rotated', refreshToken: 'new-refresh', expiresAt: Date.now() + 900000 })
-  const oauth = new OAuthClient(oauthConfig(store))
+  const oauth = new OAuthClient(oauthConfig(store), async () => Response.json({ error: 'invalid_grant' }, { status: 400 }))
   assert.equal(await oauth.handleUnauthorized('old-access'), true)
   assert.equal((await store.get()).refreshToken, 'new-refresh')
-  assert.equal(await oauth.handleUnauthorized('rotated'), false)
+  await assert.rejects(oauth.handleUnauthorized('rotated'), OAuthLoginRequiredError)
   assert.equal(await store.get(), undefined)
 })
 

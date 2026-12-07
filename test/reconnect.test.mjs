@@ -25,7 +25,7 @@ async function fixture(t, options = {}) {
     if (!options.execute) throw new Error('must not execute')
     return options.execute(message, context)
   } } }, {
-    gatewayUrl: 'https://platform.example', taskStorageDirectory: directory, executionMode: 'a2a-message', transport: 'pull', pollIntervalMs: 250,
+    gatewayUrl: 'https://platform.example', taskStorageDirectory: directory, executionMode: 'a2a-message', transport: options.transport ?? 'pull', pollIntervalMs: options.pollIntervalMs ?? 250,
     device: { id: 'device', name: 'device', capabilities: [] },
     oauth: { clientId: 'client', authorizationEndpoint: 'https://platform.example/auth', tokenEndpoint: 'https://platform.example/token',
       redirectUri: 'http://127.0.0.1/callback', scopes: [], tokenStore: store, openAuthorizationUrl: (url) => seen.opened.push(url) },
@@ -43,6 +43,7 @@ async function fixture(t, options = {}) {
           ?? Response.json({ tasks: [], recoveries: [], next_after_id: null })
       }
       if (path.endsWith('/next')) { seen.claims++; return await options.next?.(seen.claims) ?? new Response(null, { status: 204 }) }
+      if (path.endsWith('/events') && init.method === 'GET') return options.stream(init.signal)
       if (path.endsWith('/events')) {
         const event = JSON.parse(init.body); seen.events.push(event)
         if (event.state) task.status.state = event.state
@@ -141,6 +142,103 @@ test('invalid authorization stops reconnection without silently opening a browse
   await sleep(300)
   assert.equal(f.seen.registrations.length, 1)
   assert.equal(f.seen.opened.length, 0)
+})
+
+test('an expired device connection is registered again without discarding OAuth', async (t) => {
+  const f = await fixture(t, {
+    tokens: { refreshToken: 'refresh' },
+    register: (attempt, init) => {
+      assert.equal(new Headers(init.headers).has('x-device-connection'), false)
+      return Response.json({ deviceId: 'device', taskEventsVersion: 1, executionLeaseVersion: 1, connectionToken: 'connection-' + attempt })
+    },
+    next: (attempt) => attempt === 1 ? new Response(null, { status: 401 }) : undefined,
+  })
+  await f.bridge.start()
+  await until(() => f.seen.registrations.length >= 2 && f.seen.claims >= 2)
+  assert.equal(f.bridge.status().phase, 'connected')
+  assert.equal((await f.store.get()).refreshToken, 'refresh')
+  assert.equal(f.seen.opened.length, 0)
+})
+
+test('a connection is renewed before its advertised expiry', async (t) => {
+  let expiry
+  const f = await fixture(t, { pollIntervalMs: 3000, register: () => {
+    const expiresAt = Date.now() + 1500
+    expiry ??= expiresAt
+    return Response.json({ deviceId: 'device', taskEventsVersion: 1,
+      executionLeaseVersion: 1, connectionToken: 'connection', expiresAt: new Date(expiresAt).toISOString() })
+  } })
+  await f.bridge.start()
+  await until(() => f.seen.registrations.length >= 2)
+  assert.ok(f.seen.registrations[1] < expiry, 'poll sleep must yield before the registration expires')
+  assert.equal(f.bridge.status().phase, 'connected')
+})
+
+test('an idle SSE stream yields to connection renewal without waiting for an event', async (t) => {
+  let aborted = false
+  const f = await fixture(t, { transport: 'sse',
+    register: () => Response.json({ deviceId: 'device', taskEventsVersion: 1, executionLeaseVersion: 1,
+      connectionToken: 'connection', expiresAt: new Date(Date.now() + 1500).toISOString() }),
+    stream: (signal) => new Response(new ReadableStream({ start(controller) {
+      signal.addEventListener('abort', () => { aborted = true; controller.error(signal.reason) }, { once: true })
+    } }), { headers: { 'content-type': 'text/event-stream' } }),
+  })
+  await f.bridge.start()
+  await until(() => f.seen.registrations.length >= 2)
+  assert.equal(aborted, true)
+  assert.equal(f.bridge.status().phase, 'connected')
+})
+
+test('a rejected OAuth access token is refreshed before requiring consent', async (t) => {
+  let exchanges = 0
+  const f = await fixture(t, { tokens: { refreshToken: 'refresh' },
+    register: (_attempt, init) => new Headers(init.headers).get('authorization') === 'Bearer access' ? new Response(null, { status: 401 }) : undefined,
+    token: () => { exchanges++; return Response.json({ access_token: 'renewed', refresh_token: 'rotated', expires_in: 3600 }) },
+  })
+  await f.bridge.start()
+  assert.equal(exchanges, 1)
+  assert.equal(f.bridge.status().phase, 'connected')
+  assert.equal((await f.store.get()).refreshToken, 'rotated')
+  assert.equal(f.seen.opened.length, 0)
+})
+
+test('revoked OAuth behind a device token stops after re-registration and confirmed refresh rejection', async t => {
+  let exchanges = 0
+  const f = await fixture(t, {
+    tokens: { refreshToken: 'revoked' },
+    register: attempt => attempt === 1 ? Response.json({ deviceId: 'device', taskEventsVersion: 1,
+      executionLeaseVersion: 1, connectionToken: 'old' }) : new Response(null, { status: 401 }),
+    next: () => new Response(null, { status: 401 }),
+    token: () => { exchanges++; return Response.json({ error: 'invalid_grant' }, { status: 400 }) },
+  })
+  await f.bridge.start()
+  await until(() => f.bridge.status().phase === 'authorization_required')
+  assert.equal(f.seen.registrations.length, 2)
+  assert.equal(exchanges, 1)
+  assert.equal(await f.store.get(), undefined)
+  assert.equal(f.seen.opened.length, 0)
+})
+
+test('automatic renewal preserves a running native turn and does not replay its delivery', async t => {
+  const work = deferred()
+  let executions = 0, signal, task
+  const f = await fixture(t, {
+    execute: async (_message, context) => { executions++; signal = context.signal; await work.promise; return { text: 'done' } },
+    register: () => Response.json({ deviceId: 'device', taskEventsVersion: 1, executionLeaseVersion: 1,
+      connectionToken: 'connection', expiresAt: new Date(Date.now() + 1500).toISOString() }),
+    next: attempt => attempt === 1 ? Response.json({ task, executionMode: 'a2a-message', deliveryId: 'task:message',
+      message: { messageId: 'message', role: 'ROLE_USER', parts: [{ text: 'work' }] } }) : undefined,
+    cleanup: () => work.resolve(),
+  })
+  task = f.task
+  await f.bridge.start()
+  await until(() => executions === 1 && f.seen.registrations.length >= 2)
+  assert.equal(signal.aborted, false)
+  assert.equal(f.seen.inventories, 1)
+  assert.equal(executions, 1)
+  work.resolve()
+  await until(() => f.seen.events.some(event => event.execution))
+  assert.equal(f.seen.events.some(event => event.state === 'TASK_STATE_FAILED'), false)
 })
 
 test('same-protocol registration preserves a live native turn and update waits for its final report ACK', async (t) => {
