@@ -34,7 +34,7 @@ test('native adapter routes an A2A skill through the Harness agent service', asy
             async whenIdle() {},
             session: {
               deriveMessages() {
-                return [{ role: 'assistant', content: [{ type: 'text', text: 'Harness result' }] }]
+                return [received, { role: 'assistant', content: [{ type: 'text', text: 'Harness result' }] }]
               },
             },
           },
@@ -62,6 +62,22 @@ test('native adapter routes an A2A skill through the Harness agent service', asy
   assert.equal(received.source.kind, 'user')
   assert.equal(result.text, 'Harness result')
   assert.equal(disposed, true)
+})
+
+test('a projection without a submitted input anchor supplies no result text', async () => {
+  const harness = createNativeHarnessContext(withPresets({
+    agents: { async create() { return {
+      agent: { followup() {}, async whenIdle() {}, session: {
+        deriveMessages: () => [{ id: 'old', role: 'assistant', content: [{ type: 'text', text: 'unrelated reply' }] }],
+      } },
+      async dispose() {},
+    } } },
+  }))
+  const result = await harness.agents.run('demo.echo', 'hello', {
+    taskId: 'projection-only', contextId: 'context', signal: new AbortController().signal,
+    requestApproval: async () => false,
+  })
+  assert.equal(result.text, 'Harness agent completed without a text response.')
 })
 
 test('native adapter inherits the Harness profile default model', async () => {

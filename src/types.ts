@@ -194,6 +194,8 @@ export type HarnessAgentHandle = {
           requestHeader?: () => { config: HarnessModelSelection; adapterDefaults?: { reasoningEffort?: boolean } } | undefined
           snapshotEvents?: () => ReadonlyArray<HarnessSessionEvent>
           deriveMessages: () => ReadonlyArray<{
+            id?: string
+            source?: { kind: string }
             role: string
             content: ReadonlyArray<{ type?: string; text?: string }>
           }>
@@ -219,13 +221,15 @@ export type HarnessModelSelection = {
 export type HarnessSessionEvent = {
   type: string
   seq?: number
+  surfaceOp?: unknown
   data?: {
+    id?: string
     turn?: number
     name?: string
     callId?: string
     reason?: { kind: string; error?: { code?: string; message?: string; status?: number; requestId?: string } }
     error?: { code?: string; reason?: string }
-    message?: { isError?: boolean; toolCallId?: string }
+    message?: { isError?: boolean; toolCallId?: string; content?: ReadonlyArray<{ type?: string; text?: string }> }
   }
 }
 

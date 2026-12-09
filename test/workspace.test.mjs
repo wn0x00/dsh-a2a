@@ -372,6 +372,65 @@ test('task completion waits for the session flush while keeping its workspace en
   assert.equal(calls.flushes.length, 1)
 })
 
+test('a retained session reports only the submitted turn across host history rewrites', async (t) => {
+  const { root, workspace } = await fixture(t)
+  const { ctx, calls } = host(workspace)
+  const create = ctx.agents.create
+  const events = []
+  const projected = []
+  let turn = 0
+  const assistant = (text) => ({ role: 'assistant', content: [{ type: 'text', text }] })
+  ctx.agents.create = async (options) => {
+    const handle = await create(options)
+    handle.agent.session.deriveMessages = () => projected
+    handle.agent.session.snapshotEvents = () => events
+    handle.agent.followup = (input) => {
+      turn++
+      events.push({ type: 'turn/start', data: { turn } },
+        { type: 'user/message', surfaceOp: 'append', data: input })
+      const prompt = input.content[0].text
+      if (prompt === 'first' || prompt === 'second') {
+        const answer = assistant(prompt + ' result')
+        projected.push(input, answer)
+        events.push({ type: 'assistant/message', surfaceOp: 'append', data: { turn, message: answer } })
+      } else if (prompt === 'tool only') {
+        events.push({ type: 'assistant/message', surfaceOp: 'append',
+          data: { turn, message: { role: 'assistant', content: [{ type: 'tool-call', id: 'local-tool' }] } } })
+        // The host surface can shrink/rebuild without changing its append-only log.
+        projected.splice(0, projected.length, assistant('previous projected reply'))
+      }
+      if (prompt === 'no assistant message') {
+        // A replacement copy of old content is model input, not new output.
+        events.push({ type: 'assistant/message', surfaceOp: { op: 'replace', startSeq: 0, endSeq: 0 },
+          data: { turn, message: assistant('compacted history') } })
+      }
+      events.push({ type: 'turn/end', data: { turn, reason: { kind: prompt === 'cancel' ? 'aborted' : 'completed' } } })
+      if (prompt === 'second' || prompt === 'cancel') {
+        // whenIdle() may include local follow-ups queued during the remote turn.
+        turn++
+        const local = assistant('private local reply')
+        events.push({ type: 'turn/start', data: { turn } },
+          { type: 'user/message', surfaceOp: 'append', data: { id: 'local-user' } },
+          { type: 'assistant/message', surfaceOp: 'append', data: { turn, message: local } },
+          { type: 'turn/end', data: { turn, reason: { kind: 'completed' } } })
+        projected.push(local)
+      }
+    }
+    return handle
+  }
+  const adapter = createNativeHarnessContext(ctx, {}, { sessionDirectory: join(root, 'sessions') })
+  t.after(() => adapter.dispose())
+  const run = (prompt) => adapter.agents.run('', message(prompt), context())
+  assert.equal((await run('first')).text, 'first result')
+  assert.equal((await run('second')).text, 'second result')
+  for (const prompt of ['tool only', 'no assistant message']) {
+    assert.equal((await run(prompt)).text, 'Harness agent completed without a text response.')
+  }
+  await assert.rejects(run('cancel'), { name: 'AbortError' })
+  assert.equal(calls.creates.length, 1)
+  assert.equal(calls.flushes.length, 5)
+})
+
 test('canceling a remote turn flushes it and preserves the writer for the next turn', async (t) => {
   const { root, workspace } = await fixture(t)
   let release

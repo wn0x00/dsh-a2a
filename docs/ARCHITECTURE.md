@@ -136,7 +136,10 @@ DSH session. `interrupted` and provider errors remain failures. Cancellation
 does not bypass native idle or session persistence: an unconfirmed flush keeps
 the machine lease held for recovery. The platform delivers the task outcome to
 the originating caller conversation; the plugin does not close that conversation
-or replay the task.
+or replay the task. The submitted user message ID anchors the result in the
+native turn log. Only that turn's final appended assistant message supplies
+answer text. A tool-only or empty response keeps the no-text outcome, including
+when Harness has compacted the session history or drained a later local turn.
 
 `src/task-runner.ts` persists queued receipts and serializes all received work on the device before dispatching to the native adapter. The adapter
 uses the selected Harness Agent preset, model and workspace and retains native
