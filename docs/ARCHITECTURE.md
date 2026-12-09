@@ -136,7 +136,10 @@ DSH session. `interrupted` and provider errors remain failures. Cancellation
 does not bypass native idle or session persistence: an unconfirmed flush keeps
 the machine lease held for recovery. The platform delivers the task outcome to
 the originating caller conversation; the plugin does not close that conversation
-or replay the task.
+or replay the task. The submitted user message ID anchors the result in the
+native turn log. Only that turn's final appended assistant message supplies
+answer text. A tool-only or empty response keeps the no-text outcome, including
+when Harness has compacted the session history or drained a later local turn.
 
 `src/task-runner.ts` persists queued receipts and serializes all received work on the device before dispatching to the native adapter. The adapter
 uses the selected Harness Agent preset, model and workspace and retains native
@@ -153,7 +156,11 @@ never replays received work. Unknown cleanup requires explicit local-owner
 confirmation through the strict Host RPC, with exact task/delivery IDs. Minimal
 old-grant recovery references never grant access to old task content. Network
 failures during initial registration and later polling use the existing grant
-for background retries. The structured protocol-required response requests a
+for background retries. After an incomplete pull response the client checks the
+platform's active leases before claiming again. A previously unseen lease creates
+a local recovery hold for owner inspection. An empty inventory permits polling
+to continue, with periodic rechecks while the claim outcome remains uncertain.
+The structured protocol-required response requests a
 new registration; same-protocol registration preserves the live runner. Updates
 are fenced while native execution or unacknowledged task reports remain.
 

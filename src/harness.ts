@@ -49,13 +49,47 @@ function messageText(input: unknown): string {
   return text
 }
 
-function resultText(messages: ReadonlyArray<{ role: string; content: ReadonlyArray<{ type?: string; text?: string }> }>): string {
-  const assistant = [...messages].reverse().find((message) => message.role === 'assistant')
-  const text = assistant?.content
-    .filter((block) => block.type === 'text' && typeof block.text === 'string')
-    .map((block) => block.text)
-    .join('')
-  return text || 'Harness agent completed without a text response.'
+function resultText(content?: ReadonlyArray<{ type?: string; text?: string }>): string {
+  return content?.filter((block) => block.type === 'text' && typeof block.text === 'string').map((block) => block.text).join('')
+    || 'Harness agent completed without a text response.'
+}
+
+/** whenIdle can drain later local turns too. Read the append-only transcript for
+ * this followup; history compaction and replacement surface events are model input. */
+function loggedTurnResult(events: readonly HarnessSessionEvent[], inputId: string, sessionId: string): string {
+  const input = events.findIndex((event) => event.type === 'user/message' && event.data?.id === inputId && event.surfaceOp === 'append')
+  if (input < 0) {
+    // Some failures happen before the host records the submitted input. Preserve
+    // their outcome without borrowing a different user's diagnostics or answer.
+    const error = failedTurn(events.some((event) => event.type === 'user/message') ? [] : events, sessionId)
+    if (error) throw error
+    return resultText()
+  }
+  const nextTurn = events.findIndex((event, index) => index > input && event.type === 'turn/start')
+  const current = events.slice(input, nextTurn < 0 ? undefined : nextTurn)
+  const error = failedTurn(current, sessionId)
+  if (error) throw error
+  const end = current.findIndex((event) => event.type === 'turn/end')
+  const turn = current[end]?.data?.turn
+  const answer = current.slice(0, end).reverse().find((event) =>
+    event.type === 'assistant/message' && event.surfaceOp === 'append' && event.data?.turn === turn)
+  return resultText(answer?.data?.message?.content)
+}
+
+/** Structural host adapters without an event log must retain the submitted
+ * message's identity in their projection before we can attribute an answer. */
+function projectedTurnResult(session: HarnessAgentHandle['agent']['session'], inputId: string): string {
+  let found = false
+  let assistant
+  for (const message of session.deriveMessages()) {
+    if (message.role === 'user' && message.source?.kind !== 'runtime-context') {
+      if (found) break
+      found = message.id === inputId
+    } else if (found && message.role === 'assistant') {
+      assistant = message
+    }
+  }
+  return resultText(assistant?.content)
 }
 
 function configuredString(value: HarnessConfigString | undefined): string | undefined {
@@ -251,8 +285,9 @@ export function createNativeHarnessContext(ctx: HarnessCordisContext, config: Ha
             }
             runContext.signal.addEventListener('abort', abort, { once: true })
             submitted = true
+            const inputId = randomUUID()
             handle.agent.followup({
-              id: randomUUID(),
+              id: inputId,
               role: 'user',
               content: [{ type: 'text', text }],
               source: { kind: 'user' },
@@ -263,11 +298,10 @@ export function createNativeHarnessContext(ctx: HarnessCordisContext, config: Ha
             await observed
             await scan()
             runContext.signal.throwIfAborted()
-            if (handle.agent.session.snapshotEvents) {
-              const error = failedTurn(handle.agent.session.snapshotEvents().slice(priorEventCount), sessionId)
-              if (error) throw error
-            }
-            return { text: resultText(handle.agent.session.deriveMessages()) }
+            const session = handle.agent.session
+            return { text: session.snapshotEvents
+              ? loggedTurnResult(session.snapshotEvents().slice(priorEventCount), inputId, sessionId)
+              : projectedTurnResult(session, inputId) }
           } finally {
             if (observer) clearInterval(observer)
             await observed

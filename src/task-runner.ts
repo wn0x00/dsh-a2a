@@ -56,7 +56,7 @@ function isAbortError(error: unknown): boolean {
 export type TaskRunnerOptions = {
   storageDirectory?: string
   getTask?: (taskId: string) => Promise<A2ATask>
-  activeTasks?: () => Promise<A2ATask[]>
+  activeTasks?: (signal?: AbortSignal) => Promise<A2ATask[]>
   recoveries?: () => import('./types.js').DeviceRecovery[]
   heartbeatMs?: number
 }
@@ -150,20 +150,32 @@ export class TaskRunner {
           client_version: PLUGIN_VERSION, executor: row.diagnostics.at(-1)?.executor ?? 'unknown',
           ...(row.local_session_id ? { local_session_id: row.local_session_id } : {}), changes: 'unknown' } })
     }
-    for (const task of await this.options.activeTasks?.() ?? []) {
+    await this.inspectActiveClaims()
+  }
+
+  /** Compare remote receipts without applying cold-start interruption to live work. */
+  async inspectActiveClaims(signal?: AbortSignal): Promise<void> {
+    if (!this.journal) return
+    const tasks = await this.options.activeTasks?.(signal) ?? []
+    signal?.throwIfAborted()
+    for (const task of tasks) {
+      if (this.active.has(task.id)) continue
       const existing = this.journal.get(task.id)
       const lease = this.executionLeases ? this.leaseOf(task) : undefined
       if (existing && (!lease || lease.phase === 'released' || existing.execution?.delivery_id === lease.deliveryId)) continue
       if (!existing) await this.journal.begin(task.id, task.contextId, 'inspect:' + task.id)
       if (lease && lease.phase !== 'released') await this.journal.requireRecovery(task.id, lease.deliveryId)
-      await this.queueEvent(task.id, { diagnostics: { kind: 'recovery', stage: lease ? 'recovery_required' : 'untracked',
-        error_code: existing ? 'legacy_execution_unconfirmed' : 'local_record_missing', changes: 'unknown', client_version: PLUGIN_VERSION,
-        summary: existing ? 'This older receipt does not confirm that native tools stopped. Inspect the session before releasing the machine.'
-          : 'This client has no execution record for the task. Inspect the existing executor; it has not been replayed.' } })
+      // Live inspection is read-only at the gateway. Keep startup's recovery diagnostics.
+      if (!this.initialized) {
+        await this.queueEvent(task.id, { diagnostics: { kind: 'recovery', stage: lease ? 'recovery_required' : 'untracked',
+          error_code: existing ? 'legacy_execution_unconfirmed' : 'local_record_missing', changes: 'unknown', client_version: PLUGIN_VERSION,
+          summary: existing ? 'This older receipt does not confirm that native tools stopped. Inspect the session before releasing the machine.'
+            : 'This client has no execution record for the task. Inspect the existing executor; it has not been replayed.' } })
+      }
       await this.journal.markFinished(task.id)
     }
     for (const recovery of this.executionLeases ? this.options.recoveries?.() ?? [] : []) {
-      if (this.journal.get(recovery.taskId)?.execution?.phase === 'drained') continue
+      if (this.active.has(recovery.taskId) || this.journal.get(recovery.taskId)?.execution?.phase === 'drained') continue
       if (!this.journal.get(recovery.taskId)) await this.journal.begin(recovery.taskId, '', 'inspect:' + recovery.taskId)
       await this.journal.requireRecovery(recovery.taskId, recovery.deliveryId, true)
       await this.journal.markFinished(recovery.taskId)

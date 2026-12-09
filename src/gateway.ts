@@ -393,13 +393,15 @@ export class GatewayClient {
     return asTask(payload.result)
   }
 
-  async activeTasks(): Promise<A2ATask[]> {
+  async activeTasks(signal?: AbortSignal): Promise<A2ATask[]> {
     const tasks: A2ATask[] = []
     const recoveries: import('./types.js').DeviceRecovery[] = []
     let after = ''
     do {
       const query = new URLSearchParams({ limit: '100', ...(after ? { after_id: after } : {}) })
-      const response = await this.request('/a2a/devices/' + encodeURIComponent(this.device.id) + '/tasks/active?' + query, { method: 'GET' })
+      const response = await this.request('/a2a/devices/' + encodeURIComponent(this.device.id) + '/tasks/active?' + query, {
+        method: 'GET', ...(signal ? { signal } : {}),
+      })
       const page = asObject(await readGatewayJson(response))
       if (!Array.isArray(page.tasks)) throw new Error('Invalid task reconciliation response')
       for (const item of page.tasks) tasks.push(asTask(asObject(item).task))
