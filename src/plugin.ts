@@ -2,7 +2,7 @@ import { GatewayClient, GatewayRequestError, GatewayTransportError } from './gat
 import { OAuthClient, OAuthLoginRequiredError, OAuthTransportError } from './pkce.js'
 import { TaskRunner } from './task-runner.js'
 import { ConnectionActionError, type ConnectionNotice, type ConnectionPhase, type ConnectionSnapshot, type DescriptionEdit, type SharedDescription } from './connection-state.js'
-import type { BridgeConfig, GatewayEvent, HarnessContext, HarnessSkill } from './types.js'
+import type { A2ATaskEnvelope, BridgeConfig, GatewayEvent, HarnessContext, HarnessSkill } from './types.js'
 import { A2A_MESSAGE_CAPABILITY } from './types.js'
 
 export class A2ABridge {
@@ -20,6 +20,7 @@ export class A2ABridge {
   private lastConnectedAt: number | null = null
   private lastContactAt: number | null = null
   private lastRecoveryCheckAt = 0
+  private nextClaimInspectionAt = Infinity
   private needsRegistration = false
   private nextRegistrationAt = 0
   private restoreAfterAuthorization = false
@@ -81,7 +82,7 @@ export class A2ABridge {
       nativeMessages ? (message, context) => ctx.agents.run('', message, context) : undefined,
       () => this.oauth.sessionScope(),
       { ...(config.taskStorageDirectory ? { storageDirectory: config.taskStorageDirectory } : {}),
-        getTask: (taskId) => this.gateway.getTask(taskId), activeTasks: () => this.gateway.activeTasks(), recoveries: () => this.gateway.recoveryTasks() },
+        getTask: (taskId) => this.gateway.getTask(taskId), activeTasks: (signal) => this.gateway.activeTasks(signal), recoveries: () => this.gateway.recoveryTasks() },
     )
   }
 
@@ -425,6 +426,14 @@ export class A2ABridge {
           this.log('error', 'Unable to flush the local task journal')
         })
         if ((this.config.transport ?? 'pull') === 'pull') {
+          let contacted = false
+          if (this.runner.hasCapacity() && Date.now() >= this.nextClaimInspectionAt) {
+            await this.runner.inspectActiveClaims(stopController.signal)
+            this.lastRecoveryCheckAt = Date.now()
+            // A timed-out claim can still commit after an empty inventory.
+            this.nextClaimInspectionAt = this.runner.hasCapacity() ? this.lastRecoveryCheckAt + 30_000 : Infinity
+            contacted = true
+          }
           // The internal pull relay carries jobs; cancellation is observed via
           // standard GetTask so a cloud CancelTask reaches the running Agent.
           const recoveries = new Set(this.runner.recoveryTasks().map((task) => task.taskId))
@@ -433,11 +442,17 @@ export class A2ABridge {
             const task = await this.gateway.getTask(taskId, stopController.signal)
             if (task.state === 'TASK_STATE_CANCELED' || (task.metadata?.executionLease as { cancelRequested?: boolean } | undefined)?.cancelRequested) this.runner.cancel(taskId)
           }))
-          let contacted = inspected.length > 0
-          const capacity = this.runner.hasCapacity()
-          const envelope = capacity ? await this.gateway.nextTask(stopController.signal) : undefined
-          if (capacity) contacted = true
-          else if (!inspected.length && Date.now() - this.lastRecoveryCheckAt >= 30_000) {
+          contacted ||= inspected.length > 0
+          let envelope: A2ATaskEnvelope | undefined
+          if (this.runner.hasCapacity()) {
+            // Until we receive a complete reply, the platform may hold an unknown lease.
+            const priorInspectionAt = this.nextClaimInspectionAt
+            if (this.config.taskStorageDirectory) this.nextClaimInspectionAt = 0
+            envelope = await this.gateway.nextTask(stopController.signal)
+            if (stopController.signal.aborted) break
+            this.nextClaimInspectionAt = envelope ? Infinity : priorInspectionAt
+            contacted = true
+          } else if (!inspected.length && Date.now() - this.lastRecoveryCheckAt >= 30_000) {
             // Recovery holds must retain the machine slot, but still check the
             // authenticated connection. This read never claims or replays work.
             await this.gateway.activeTasks()

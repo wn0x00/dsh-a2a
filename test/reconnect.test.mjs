@@ -95,6 +95,47 @@ test('a structured protocol request re-registers the existing grant with bounded
   assert.equal(f.seen.opened.length, 0)
 })
 
+test('a lost claim response discovers the committed lease without replay or a restart', async (t) => {
+  let task, executions = 0
+  const f = await fixture(t, {
+    next: (attempt) => {
+      if (attempt === 1) return brokenBody(new TypeError('claim response interrupted'))
+    },
+    inventory: (attempt) => {
+      if (attempt === 2) throw new Error('still offline')
+      if (attempt === 3) return Response.json({ tasks: [{ task, action: 'inspect' }] })
+    },
+    execute: async () => { executions++; return {} },
+  })
+  task = f.task
+  await f.bridge.start()
+  await until(() => f.bridge.status().phase === 'connected' && f.bridge.status().recoveryTasks.length > 0)
+  assert.deepEqual(f.bridge.status().recoveryTasks, [{ taskId: 'task', deliveryId: 'task:message', canRelease: true }])
+  assert.equal(f.seen.registrations.length, 1)
+  assert.equal(f.seen.claims, 1)
+  assert.equal(executions, 0)
+  assert.deepEqual(f.seen.events, [])
+  await f.bridge.confirmStopped('task', 'task:message')
+  await until(() => f.seen.claims > 1)
+  assert.equal(f.seen.events.filter((event) => event.execution).length, 1)
+})
+
+test('an empty inventory after a timed-out pull is rechecked for a late commit', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  let task
+  const f = await fixture(t, {
+    next: (attempt) => { if (attempt === 1) throw new Error('claim timed out') },
+    inventory: (attempt) => attempt > 2 ? Response.json({ tasks: [{ task, action: 'inspect' }] }) : undefined,
+  })
+  task = f.task
+  await f.bridge.start()
+  await until(() => f.seen.inventories === 2 && f.seen.claims >= 2)
+  t.mock.timers.tick(30_001)
+  await until(() => f.bridge.status().recoveryTasks.length === 1)
+  assert.equal(f.seen.inventories, 3)
+  assert.deepEqual(f.seen.events, [])
+})
+
 test('native registration refuses a platform that does not negotiate the current machine protocol', async (t) => {
   const f = await fixture(t, { register: () => Response.json({ deviceId: 'device', taskEventsVersion: 1, executionLeaseVersion: 0 }) })
   await assert.rejects(f.bridge.start(), /protocol version 1/)

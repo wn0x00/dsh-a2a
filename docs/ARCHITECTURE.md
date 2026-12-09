@@ -153,7 +153,11 @@ never replays received work. Unknown cleanup requires explicit local-owner
 confirmation through the strict Host RPC, with exact task/delivery IDs. Minimal
 old-grant recovery references never grant access to old task content. Network
 failures during initial registration and later polling use the existing grant
-for background retries. The structured protocol-required response requests a
+for background retries. After an incomplete pull response the client checks the
+platform's active leases before claiming again. A previously unseen lease creates
+a local recovery hold for owner inspection. An empty inventory permits polling
+to continue, with periodic rechecks while the claim outcome remains uncertain.
+The structured protocol-required response requests a
 new registration; same-protocol registration preserves the live runner. Updates
 are fenced while native execution or unacknowledged task reports remain.
 

@@ -112,6 +112,23 @@ test('release ACK loss prevents another claim and retries the exact event after 
   assert.equal(restarted.hasCapacity(), true)
 })
 
+test('live claim inspection leaves a known running delivery under its existing controller', async (t) => {
+  let started = false
+  const gate = deferred()
+  const f = await fixture(t, async () => { started = true; await gate.promise; return {} }, {
+    runner: { activeTasks: async () => started ? [remote('live')] : [] },
+  })
+  const task = f.runner.handle(envelope('live'))
+  try {
+    await until(() => started)
+    await f.runner.inspectActiveClaims()
+    assert.deepEqual(f.runner.recoveryTasks(), [])
+    assert.equal(f.runner.localTaskCount(), 1)
+    assert.equal(f.events.some((event) => event.execution || event.state === 'TASK_STATE_FAILED'), false)
+  } finally { gate.resolve(); await task }
+  assert.equal(f.events.find((event) => event.execution)?.state, 'TASK_STATE_COMPLETED')
+})
+
 test('restart can release a queued receipt without replay, but retains unknown running work for owner confirmation', async (t) => {
   const f = await fixture(t, async () => { throw new Error('must not execute') })
   const journal = new TaskJournal(f.directory, 'scope'); await journal.load()
