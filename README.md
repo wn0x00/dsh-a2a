@@ -58,6 +58,8 @@ npm run pack:release
 - [架构说明](https://github.com/wn0x00/dsh-a2a/blob/main/docs/ARCHITECTURE.md)
 - [发布说明](https://github.com/wn0x00/dsh-a2a/blob/main/docs/RELEASE.md)
 
+0.3.3 按本次委派的输入定位回复。同一会话里，上一单的答案不会出现在本次结果中。领单响应丢失时，插件会核对平台的设备占用；如发现本机没有记录的任务，可在设置页检查并确认原执行已停止，再接下一单。
+
 0.3.2 支持设备描述双向编辑。设备所有者可以在平台或 Harness 的 **A2A 配置** 中保存描述，重连会读取平台最新值，两端同时修改时会保留本地草稿供选择。
 
 0.3.1 使用当前 V1 任务回执与机器租约协议。任务默认不限总时长，同一设备串行执行；本地手动停止会回传“已取消”，等待工具停止和会话保存后释放机器；模型错误或异常中断仍报告失败。网络或平台注册暂时失败会自动重试，历史任务待确认时仍保持连接，详见[机器队列与恢复](docs/USAGE.md#machine-queue-and-recovery)及[连接恢复](docs/USAGE.md#connection-recovery)。
