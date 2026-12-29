@@ -214,6 +214,7 @@ export function createNativeHarnessContext(ctx: HarnessCordisContext, config: Ha
           let observed = Promise.resolve()
           let submitted = false
           let idleConfirmed = false
+          const isRunning = () => handle.agent.status === 'running'
           const abort = () => {
             try {
               handle.agent.cancel?.({ kind: 'user' })
@@ -239,7 +240,7 @@ export function createNativeHarnessContext(ctx: HarnessCordisContext, config: Ha
               retained.set(sessionId, handle)
               keep = true
             }
-            if (handle.agent.status === 'running') {
+            if (isRunning()) {
               throw new Error('DSH 会话正在处理其他输入，请等待当前任务完成后重试。')
             }
             const priorEventCount = handle.agent.session.snapshotEvents?.().length ?? 0
@@ -282,6 +283,13 @@ export function createNativeHarnessContext(ctx: HarnessCordisContext, config: Ha
             if (runContext.reportProgress) {
               observer = setInterval(() => { observed = observed.then(scan).catch(() => undefined) }, 1000)
               observer.unref()
+            }
+            // Progress reporting may yield. Recheck immediately before the
+            // synchronous submission so another native input cannot turn this
+            // task into queued work inside a measured execution interval.
+            runContext.signal.throwIfAborted()
+            if (isRunning()) {
+              throw new Error('DSH 会话正在处理其他输入，请等待当前任务完成后重试。')
             }
             runContext.signal.addEventListener('abort', abort, { once: true })
             submitted = true

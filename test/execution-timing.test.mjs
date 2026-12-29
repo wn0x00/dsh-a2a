@@ -64,6 +64,26 @@ test('native adapter starts after preparation and ends before result scan and di
   assert.ok(order.indexOf('finish') < order.indexOf('dispose'))
 })
 
+test('a session becoming busy during preparation is rejected before timing starts', async () => {
+  let agent, timed = false
+  const ctx = {
+    get(name) { if (name === 'agentPresets') return { async resolve() { return { id: 'standard' } }, async mount() {} } },
+    agents: { async create(options) {
+      agent = { status: 'idle', session: { header: options.meta, deriveMessages: () => [] },
+        followup() { assert.fail('must not queue behind a native writer') }, async whenIdle() {} }
+      await options.setup?.({}, agent)
+      return { agent, async dispose() {} }
+    } }, effect() {},
+  }
+  await assert.rejects(createNativeHarnessContext(ctx, { provider: 'test', model: 'test' }).agents.run('demo', 'work', {
+    taskId: 'native', contextId: 'native', signal: new AbortController().signal,
+    requestApproval: async () => true,
+    async reportProgress(event) { if (event.stage === 'running') agent.status = 'running' },
+    executionStarted() { timed = true },
+  }), /正在处理其他输入/)
+  assert.equal(timed, false)
+})
+
 test('queued tasks have no start; final timing survives a lost ack and journal restart', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'dsh-execution-timing-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
