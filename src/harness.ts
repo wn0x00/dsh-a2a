@@ -214,6 +214,7 @@ export function createNativeHarnessContext(ctx: HarnessCordisContext, config: Ha
           let observed = Promise.resolve()
           let submitted = false
           let idleConfirmed = false
+          const isRunning = () => handle.agent.status === 'running'
           const abort = () => {
             try {
               handle.agent.cancel?.({ kind: 'user' })
@@ -239,7 +240,7 @@ export function createNativeHarnessContext(ctx: HarnessCordisContext, config: Ha
               retained.set(sessionId, handle)
               keep = true
             }
-            if (handle.agent.status === 'running') {
+            if (isRunning()) {
               throw new Error('DSH 会话正在处理其他输入，请等待当前任务完成后重试。')
             }
             const priorEventCount = handle.agent.session.snapshotEvents?.().length ?? 0
@@ -283,9 +284,17 @@ export function createNativeHarnessContext(ctx: HarnessCordisContext, config: Ha
               observer = setInterval(() => { observed = observed.then(scan).catch(() => undefined) }, 1000)
               observer.unref()
             }
+            // Progress reporting may yield. Recheck immediately before the
+            // synchronous submission so another native input cannot turn this
+            // task into queued work inside a measured execution interval.
+            runContext.signal.throwIfAborted()
+            if (isRunning()) {
+              throw new Error('DSH 会话正在处理其他输入，请等待当前任务完成后重试。')
+            }
             runContext.signal.addEventListener('abort', abort, { once: true })
             submitted = true
             const inputId = randomUUID()
+            runContext.executionStarted?.()
             handle.agent.followup({
               id: inputId,
               role: 'user',
@@ -294,6 +303,7 @@ export function createNativeHarnessContext(ctx: HarnessCordisContext, config: Ha
             })
             await handle.agent.whenIdle()
             idleConfirmed = true
+            runContext.executionFinished?.()
             if (observer) clearInterval(observer)
             await observed
             await scan()
@@ -310,7 +320,10 @@ export function createNativeHarnessContext(ctx: HarnessCordisContext, config: Ha
             // Keep normal native sessions visible and release them only with
             // the plugin. Explicit flush replaces close's durability barrier.
             try {
-              if (submitted && !idleConfirmed) await handle.agent.whenIdle()
+              if (submitted && !idleConfirmed) {
+                await handle.agent.whenIdle()
+                runContext.executionFinished?.()
+              }
               if (keep) {
                 if (!await sessionStore!.flush(handle.agent.session)) throw new Error('DSH 会话未连接持久化服务，无法确认任务记录已保存。')
               } else await handle.dispose()

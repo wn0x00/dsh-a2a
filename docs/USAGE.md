@@ -467,3 +467,23 @@ A connected device can still have a historical task awaiting confirmation. This
 holds its machine queue but does not mean the connection is offline. Confirming
 that the old task stopped displays its own operation progress and clears the
 notice only after the platform acknowledges the release.
+
+## Actual execution duration
+
+On platforms advertising `taskTimingVersion: 1`, the bridge reports `timing`
+with the claimed `delivery_id`, UTC `started_at`, and finally `finished_at` and
+integer `duration_ms`. A monotonic timer starts immediately before native Agent
+input submission and stops when the Agent is idle, before extracting the result
+or flushing session history. Platform/local queues, context locks, pre-execution
+approval, model/session setup, persistence and report delivery are excluded.
+Tool and approval waits inside an executing Agent turn remain included.
+
+The final measurement travels with the durable result event. Reconnecting and
+retrying retain the original value and event ID. A task canceled before native
+execution has no timing, and a crash without a confirmed end does not invent a
+duration. Platforms without timing support receive no new timing fields.
+
+The parent Agent receives `duration_seconds` from the platform completion
+callback. Use that value with the original work-order `record_id` when invoking
+the configured maintenance-duration writeback tool; `diagnostics.elapsed_ms`
+has a different scope and must not substitute for actual execution time.
