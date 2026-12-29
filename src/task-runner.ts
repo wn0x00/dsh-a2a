@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { TaskJournal } from './task-journal.js'
+import { TaskTimer } from './task-timing.js'
 import { diagnosticText, safeDiagnostic } from './task-diagnostics.js'
 import { PLUGIN_VERSION } from './release-config.js'
 import { GatewayRequestError } from './gateway.js'
@@ -71,6 +72,7 @@ export class TaskRunner {
   private flushingReports: Promise<void> | undefined
   private executionLeases = false
   private queueTail: Promise<void> = Promise.resolve()
+  private timingEnabled = false
   private readonly releaseWaiters = new Set<() => void>()
 
   private readonly active = new Map<string, AbortController>()
@@ -90,7 +92,8 @@ export class TaskRunner {
     private readonly options: TaskRunnerOptions = {},
   ) {}
 
-  async initialize(taskEventsVersion = 0, executionLeaseVersion = 0): Promise<void> {
+  async initialize(taskEventsVersion = 0, executionLeaseVersion = 0, taskTimingVersion = 0): Promise<void> {
+    this.timingEnabled = taskTimingVersion >= 1
     if (executionLeaseVersion >= 1 && (taskEventsVersion < 1 || !this.options.storageDirectory || !this.sessionScope)) {
       throw new Error('Machine lease execution requires durable task-event storage')
     }
@@ -398,6 +401,7 @@ export class TaskRunner {
   private async start(envelope: A2ATaskEnvelope, controller: AbortController): Promise<void> {
     const { task } = envelope
     const nativeMessage = envelope.executionMode === 'a2a-message'
+    const timer = new TaskTimer(envelope.deliveryId)
     const started = Date.now()
     let latest: TaskDiagnostic = { kind: 'progress', stage: 'admitted', executor: nativeMessage ? 'host-agent' : 'legacy-skill' }
     const progress = async (event: TaskDiagnostic) => {
@@ -443,6 +447,12 @@ export class TaskRunner {
       controller.signal.throwIfAborted()
       const context: HarnessRunContext = {
         taskId: task.id, contextId: task.contextId, signal: controller.signal,
+        executionStarted: () => {
+          if (!this.timingEnabled) return
+          const timing = timer.start()
+          if (this.journal) void this.queueEvent(task.id, { timing }).catch(() => undefined)
+        },
+        executionFinished: () => timer.finish(),
         requestApproval: async (reason) => {
           await progress({ kind: 'progress', stage: 'approval_required' })
           try { return await this.requestApproval(reason) }
@@ -483,6 +493,8 @@ export class TaskRunner {
       if (execution && !settled) await progress({ kind: 'progress', stage: 'draining' }).catch(() => undefined)
       if (execution) await execution.catch(() => undefined)
       if (heartbeat) clearInterval(heartbeat)
+      const timing = timer.snapshot()
+      if (timing?.finished_at !== undefined) outcome = { ...outcome, event_id: randomUUID(), timing }
       if (drainError instanceof HarnessDrainUnconfirmedError && this.executionLeases) {
         await this.journal!.requireRecovery(task.id, envelope.deliveryId)
         await this.safeReport(task.id, { ...outcome, diagnostics: { ...latest, kind: 'error', stage: 'recovery_required',

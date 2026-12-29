@@ -232,7 +232,7 @@ export class A2ABridge {
       if (this.config.taskStorageDirectory && (registration.taskEventsVersion !== 1 || registration.executionLeaseVersion !== 1)) {
         throw new Error('The platform must support task events and machine execution protocol version 1')
       }
-      await this.runner.initialize(registration.taskEventsVersion, registration.executionLeaseVersion)
+      await this.runner.initialize(registration.taskEventsVersion, registration.executionLeaseVersion, registration.taskTimingVersion)
       const now = Date.now()
       const expiresAt = Date.parse(registration.expiresAt ?? '')
       const lifetime = expiresAt - now

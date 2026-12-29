@@ -81,6 +81,9 @@ export type HarnessRunContext = {
   requestApproval: (reason: string) => Promise<boolean>
   /** Bounded structured telemetry; never pass raw events or secrets. */
   reportProgress?: (event: TaskDiagnostic) => Promise<void>
+  /** Synchronous execution boundaries, after admission/setup and before report/cleanup. */
+  executionStarted?: () => void
+  executionFinished?: () => void
   executionMode?: 'a2a-message' | 'legacy-skill'
   /** Locally generated authorization epoch; never accepted from task metadata. */
   sessionScope?: string
@@ -352,6 +355,7 @@ export type AgentCard = {
 }
 
 export type DeviceRegistration = {
+  taskTimingVersion?: number
   sharedDescription?: import('./connection-state.js').SharedDescription
   executionLeaseVersion?: number
   taskEventsVersion?: number
@@ -382,10 +386,18 @@ export type TaskDiagnostic = {
 export type DeviceRecovery = { taskId: string; deliveryId: string; state: A2ATaskState; requiresConfirmation: true }
 
 export type TaskEvent = {
+  timing?: TaskTiming
   execution?: { delivery_id: string; phase: 'drained'; confirmed_stopped?: true }
   event_id?: string
   diagnostics?: TaskDiagnostic
   state?: A2ATaskState
   message?: string
   artifacts?: A2AArtifact[]
+}
+
+export type TaskTiming = {
+  delivery_id: string
+  started_at: string
+  finished_at?: string
+  duration_ms?: number
 }

@@ -332,6 +332,7 @@ export class GatewayClient {
       ...(sharedDescription ? { sharedDescription } : {}),
       ...(typeof payload.executionLeaseVersion === 'number' ? { executionLeaseVersion: payload.executionLeaseVersion } : {}),
       ...(typeof payload.taskEventsVersion === 'number' ? { taskEventsVersion: payload.taskEventsVersion } : {}),
+      ...(typeof payload.taskTimingVersion === 'number' ? { taskTimingVersion: payload.taskTimingVersion } : {}),
       ...(typeof payload.connectionToken === 'string' ? { connectionToken: payload.connectionToken } : {}),
       ...(typeof payload.expiresAt === 'string' ? { expiresAt: payload.expiresAt } : {}),
     }
@@ -428,6 +429,7 @@ export class GatewayClient {
       ...(event.execution ? { execution: event.execution } : {}),
       ...(event.event_id ? { event_id: event.event_id } : {}),
       ...(event.diagnostics ? { diagnostics: event.diagnostics } : {}),
+      ...(event.timing ? { timing: event.timing } : {}),
       deviceId: this.device.id,
     }
     if (event.message) {
