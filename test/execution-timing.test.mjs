@@ -7,6 +7,8 @@ import { TaskTimer } from '../dist/task-timing.js'
 import { TaskRunner } from '../dist/task-runner.js'
 import { TaskJournal } from '../dist/task-journal.js'
 import { createNativeHarnessContext } from '../dist/harness.js'
+import { createBridge } from '../dist/plugin.js'
+import { MemoryTokenStore } from '../dist/pkce.js'
 
 const deferred = () => { let resolve; const promise = new Promise((done) => { resolve = done }); return { promise, resolve } }
 const tick = () => new Promise((resolve) => setImmediate(resolve))
@@ -108,3 +110,56 @@ test('denied pre-execution approval has no timing measurement', async () => {
   assert.equal(events.at(-1).state, 'TASK_STATE_CANCELED')
   assert.equal(events.some((event) => event.timing), false)
 })
+
+for (const timingVersion of [undefined, 1]) {
+  test(`HTTP reporting negotiates timing version ${timingVersion ?? 'unsupported'}`, async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-timing-wire-'))
+    t.after(() => rm(directory, { recursive: true, force: true }))
+    const store = new MemoryTokenStore()
+    await store.set({ accessToken: 'test-token', expiresAt: Date.now() + 3600000, sessionScope: 'wire-scope' })
+    const completed = deferred(), events = []
+    let delivered = false
+    const bridge = createBridge({ agents: { run: async (_skill, _message, context) => {
+      context.executionStarted()
+      await tick()
+      context.executionFinished()
+      return { text: 'measured work' }
+    } } }, {
+      gatewayUrl: 'https://platform.example', executionMode: 'a2a-message', transport: 'pull', pollIntervalMs: 250,
+      taskStorageDirectory: directory, device: { id: 'device', name: 'device', capabilities: [] },
+      oauth: { clientId: 'test', authorizationEndpoint: 'https://auth.example', tokenEndpoint: 'https://auth.example/token',
+        redirectUri: 'http://127.0.0.1/callback', scopes: [], tokenStore: store, openAuthorizationUrl() {} },
+      fetch: async (url, init) => {
+        const path = new URL(url).pathname
+        if (path.endsWith('/register')) return Response.json({ deviceId: 'device', taskEventsVersion: 1,
+          executionLeaseVersion: 1, ...(timingVersion ? { taskTimingVersion: timingVersion } : {}) })
+        if (path.endsWith('/tasks/active')) return Response.json({ tasks: [], next_after_id: null })
+        if (path.endsWith('/events')) {
+          const event = JSON.parse(init.body)
+          events.push(event)
+          if (event.state === 'TASK_STATE_COMPLETED') completed.resolve(event)
+          return Response.json({})
+        }
+        if (path === '/a2a') return Response.json({ result: { id: 'wire', contextId: 'wire', status: { state: 'TASK_STATE_WORKING' },
+          metadata: { executionLease: { deliveryId: 'wire:delivery', phase: 'running', cancelRequested: false } } } })
+        if (delivered) return new Response(null, { status: 204 })
+        delivered = true
+        return Response.json(envelope('wire').envelope)
+      },
+    })
+    t.after(() => bridge.stop())
+    await bridge.start()
+    let timeout
+    try {
+      const final = await Promise.race([completed.promise, new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(new Error('No completed event')), 5000)
+      })])
+      if (timingVersion) {
+        assert.equal(final.timing.delivery_id, 'wire:delivery')
+        assert.ok(final.timing.finished_at)
+        assert.ok(Number.isInteger(final.timing.duration_ms))
+        assert.ok(events.some((e) => e.timing && !e.timing.finished_at && e.event_id))
+      } else assert.equal(events.some((event) => event.timing), false)
+    } finally { clearTimeout(timeout); await bridge.stop() }
+  })
+}
